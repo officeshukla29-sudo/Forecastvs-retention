@@ -251,6 +251,23 @@
       </div>
     </div>
 
+    <!-- PLAN-WISE RETENTION -->
+    <div class="section-title">Plan-wise Retention <span>retention % by plan name — tap bar or table count to export</span></div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Retention % by Plan (Top 10 by volume)</h3>
+        <div id="planChart"></div>
+      </div>
+      <div class="card">
+        <h3>Plan Table <span style="font-weight:500; color:var(--sub); font-size:11.5px;">— sorted by volume</span></h3>
+        <div style="max-height:340px; overflow-y:auto;">
+          <table id="planTable"><thead><tr>
+            <th>Plan Name</th><th class="num">Total</th><th class="num">Retained</th><th class="num">Churned</th><th class="num">Retention %</th>
+          </tr></thead><tbody></tbody></table>
+        </div>
+      </div>
+    </div>
+
     <!-- TENURE UP/DOWN/SAME -->
     <div class="section-title">Forecasted Tenure vs Converted Tenure <span>upsell / downsell / same-plan — tap card, donut, or table count to export</span></div>
     <div class="grid-3" id="tenureKpis"></div>
@@ -546,6 +563,14 @@ function computeAgg(rows){
     if(r.ret===1) twMap[r.ft].retained++;
   });
 
+  const planMap = {};
+  rows.forEach(r=>{
+    const key = (r.plan && String(r.plan).trim()) ? String(r.plan).trim() : 'Unknown Plan';
+    if(!planMap[key]) planMap[key] = {retained:0,total:0};
+    planMap[key].total++;
+    if(r.ret===1) planMap[key].retained++;
+  });
+
   const twOltMap = {};
   rows.forEach(r=>{
     if(r.ft === null || r.ft === undefined) return;
@@ -567,7 +592,7 @@ function computeAgg(rows){
   });
 
   return {overall:{total,retained,churned}, olt:oltMap, day, creationYear:cyMap,
-    tenureWise:twMap, tenureWiseByOlt:twOltMap, tenureOverall:tOverall, tenureByOlt:tByOlt};
+    tenureWise:twMap, tenureWiseByOlt:twOltMap, tenureOverall:tOverall, tenureByOlt:tByOlt, planWise:planMap};
 }
 
 /* ================= EXPORT / CSV ENGINE ================= */
@@ -952,6 +977,34 @@ function renderTenureOverall(agg){
   wireCounts(tenTbody);
 }
 
+/* ================= RENDER: PLAN WISE ================= */
+function renderPlanWise(agg){
+  const allPlans = Object.keys(agg.planWise);
+  allPlans.sort((a,b)=> agg.planWise[b].total - agg.planWise[a].total);
+
+  const topPlans = allPlans.slice(0,10);
+  const shortLabel = (p)=> p.length > 18 ? p.slice(0,16)+'…' : p;
+  const chartLabels = topPlans.map(shortLabel);
+  const chartPcts = topPlans.map(p => pct(agg.planWise[p].retained, agg.planWise[p].total));
+  svgBarChart(document.getElementById('planChart'), chartLabels, chartPcts, COLORS.purple,
+    (lab)=>{ const idx = chartLabels.indexOf(lab); return {plan: topPlans[idx]}; },
+    (lab)=>{ const idx = chartLabels.indexOf(lab); return `${topPlans[idx]} - All Records`; },
+    {gap:0.4, rotate:true, height:300});
+
+  const planTbody = document.querySelector('#planTable tbody');
+  planTbody.innerHTML = '';
+  allPlans.forEach(p=>{
+    const d = agg.planWise[p]; const pr = pct(d.retained, d.total);
+    planTbody.innerHTML += `<tr><td>${p}</td>
+      <td class="num"><span class="cnt" data-filter='${JSON.stringify({plan:p})}' data-label="${p} - All Records">${d.total}</span></td>
+      <td class="num"><span class="cnt" data-filter='${JSON.stringify({plan:p,ret:1})}' data-label="${p} - Retained">${d.retained}</span></td>
+      <td class="num"><span class="cnt" data-filter='${JSON.stringify({plan:p,ret:0})}' data-label="${p} - Churned">${d.total-d.retained}</span></td>
+      <td class="num"><span class="pill ${pillClass(pr)}">${pr.toFixed(1)}%</span></td></tr>`;
+  });
+  wireCounts(planTbody);
+  STATE.planChartLabels = chartLabels; STATE.planChartPcts = chartPcts; STATE.planTopPlans = topPlans;
+}
+
 /* ================= MASTER RENDER ================= */
 function renderAll(){
   AGG = computeAgg(CURRENT);
@@ -960,6 +1013,7 @@ function renderAll(){
   renderDay(AGG);
   renderCY(AGG);
   renderTenureWise(STATE.twOltFilter || 'ALL');
+  renderPlanWise(AGG);
   renderTenureOverall(AGG);
 }
 
@@ -974,6 +1028,12 @@ window.addEventListener('resize', ()=>{
   svgBarChart(document.getElementById('cyChart'), STATE.cyYears, STATE.cyPcts, COLORS.green,
     (lab)=>({cy: lab==='Unknown'?lab:+lab}), (lab)=> `Created in ${lab} - All Records`, {gap:0.4});
   renderTenureWise(STATE.twOltFilter || 'ALL');
+  if(STATE.planTopPlans){
+    svgBarChart(document.getElementById('planChart'), STATE.planChartLabels, STATE.planChartPcts, COLORS.purple,
+      (lab)=>{ const idx = STATE.planChartLabels.indexOf(lab); return {plan: STATE.planTopPlans[idx]}; },
+      (lab)=>{ const idx = STATE.planChartLabels.indexOf(lab); return `${STATE.planTopPlans[idx]} - All Records`; },
+      {gap:0.4, rotate:true, height:300});
+  }
 });
 
 /* ================= BILLING DATA IMPORT (CSV cross-check) ================= */
@@ -1086,18 +1146,20 @@ function renderBillingBreakdown(breakdown, detailList){
     const d = breakdown[olt];
     const tot = d.newCust + d.retention + d.winback;
     totNew+=d.newCust; totRet+=d.retention; totWin+=d.winback; totAll+=tot;
-    const pN = tot? (d.newCust/tot*100).toFixed(1) : '0.0';
-    const pR = tot? (d.retention/tot*100).toFixed(1) : '0.0';
-    const pW = tot? (d.winback/tot*100).toFixed(1) : '0.0';
+    const forecastOltTotal = (AGG.olt[olt] ? AGG.olt[olt].total : 0);
+    const pN = forecastOltTotal ? (d.newCust/forecastOltTotal*100).toFixed(1) : '-';
+    const pR = forecastOltTotal ? (d.retention/forecastOltTotal*100).toFixed(1) : '-';
+    const pW = forecastOltTotal ? (d.winback/forecastOltTotal*100).toFixed(1) : '-';
     tbody.innerHTML += `<tr><td><b>${olt}</b></td>
       <td class="num"><span class="cnt-b" data-olt="${olt}" data-cat="New Customer">${d.newCust}</span> <span style="color:var(--sub); font-size:11px;">(${pN}%)</span></td>
       <td class="num"><span class="cnt-b" data-olt="${olt}" data-cat="Retention">${d.retention}</span> <span style="color:var(--sub); font-size:11px;">(${pR}%)</span></td>
       <td class="num"><span class="cnt-b" data-olt="${olt}" data-cat="Winback">${d.winback}</span> <span style="color:var(--sub); font-size:11px;">(${pW}%)</span></td>
       <td class="num">${tot}</td></tr>`;
   });
-  const tpN = totAll? (totNew/totAll*100).toFixed(1) : '0.0';
-  const tpR = totAll? (totRet/totAll*100).toFixed(1) : '0.0';
-  const tpW = totAll? (totWin/totAll*100).toFixed(1) : '0.0';
+  const forecastGrandTotal = AGG.overall.total;
+  const tpN = forecastGrandTotal ? (totNew/forecastGrandTotal*100).toFixed(1) : '-';
+  const tpR = forecastGrandTotal ? (totRet/forecastGrandTotal*100).toFixed(1) : '-';
+  const tpW = forecastGrandTotal ? (totWin/forecastGrandTotal*100).toFixed(1) : '-';
   tbody.innerHTML += `<tr style="font-weight:700; background:#fafbfd;"><td>Total</td>
     <td class="num"><span class="cnt-b" data-olt="ALL" data-cat="New Customer">${totNew}</span> <span style="color:var(--sub); font-size:11px; font-weight:500;">(${tpN}%)</span></td>
     <td class="num"><span class="cnt-b" data-olt="ALL" data-cat="Retention">${totRet}</span> <span style="color:var(--sub); font-size:11px; font-weight:500;">(${tpR}%)</span></td>
@@ -1191,5 +1253,4 @@ document.getElementById('billingResetBtn').addEventListener('click', function(){
 });
 </script>
 </body>
-</html># Forecastvs-retention
-Forecastvs retention
+</html>
